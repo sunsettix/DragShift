@@ -219,3 +219,30 @@ def test_ffmpeg_custom_path_lookup(tmp_path: Path):
         assert audio.find_binary("ffmpeg") is not None or not HAVE_FFMPEG
     finally:
         CONFIG["ffmpeg_path"] = old
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="FFmpeg/FFprobe not installed")
+def test_lossless_roundtrip_is_bit_exact(ref_flac_24: Path):
+    wav = convert.convert(ref_flac_24, "audio", "WAV")[0]
+    back = convert.convert(wav, "audio", "FLAC")[0]
+    p = audio.probe_audio(back).streams[0]
+    assert p.sample_rate == 96000 and p.bit_depth == 24
+
+    def md5(f: Path) -> str:
+        r = subprocess.run([audio.require_ffmpeg(), "-v", "quiet", "-i", str(f), "-map", "0:a",
+                            "-f", "md5", "-"], capture_output=True, text=True)
+        return r.stdout.strip()
+
+    assert md5(ref_flac_24) == md5(wav) == md5(back)
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="FFmpeg/FFprobe not installed")
+def test_same_codec_is_stream_copied(ref_mp4_aac: Path):
+    out = convert.convert(ref_mp4_aac, "audio", "AAC")[0]
+
+    def pkt_md5(f: Path) -> str:
+        r = subprocess.run([audio.require_ffmpeg(), "-v", "quiet", "-i", str(f), "-map", "0:a",
+                            "-c", "copy", "-f", "md5", "-"], capture_output=True, text=True)
+        return r.stdout.strip()
+
+    assert pkt_md5(out) == pkt_md5(ref_mp4_aac)

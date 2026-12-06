@@ -16,18 +16,24 @@ from .util import CONFIG, UserError, sibling
 
 AUDIO_TARGETS = ["WAV", "FLAC", "AAC", "EAC3", "MP3", "OPUS", "OGG", "AC3", "ALAC", "AIFF"]
 
+LOSSLESS_TARGETS = frozenset({"WAV", "FLAC", "ALAC", "AIFF"})
+
 AUDIO_FORMAT_HINTS = {
-    "WAV": "Uncompressed PCM",
-    "FLAC": "Lossless compressed",
-    "AAC": "Apple · web M4A",
-    "EAC3": "Dolby Digital Plus",
-    "MP3": "Universal audio",
-    "OPUS": "Modern · tiny size",
-    "OGG": "Ogg Vorbis",
-    "AC3": "Dolby Digital",
-    "ALAC": "Apple Lossless",
-    "AIFF": "Uncompressed Apple",
+    "WAV": "Lossless · uncompressed PCM",
+    "FLAC": "Lossless · compressed",
+    "AAC": "Lossy · Apple / web M4A",
+    "EAC3": "Lossy · Dolby Digital Plus",
+    "MP3": "Lossy · universal",
+    "OPUS": "Lossy · modern, small",
+    "OGG": "Lossy · Ogg Vorbis",
+    "AC3": "Lossy · Dolby Digital",
+    "ALAC": "Lossless · Apple",
+    "AIFF": "Lossless · uncompressed Apple",
 }
+
+# FFmpeg encoder name -> codec name ffprobe reports for its output
+_ENCODER_CODEC = {"libmp3lame": "mp3", "libopus": "opus", "libvorbis": "vorbis", "libfdk_aac": "aac"}
+_LOSSLESS_CODECS = ("flac", "alac")
 
 AUDIO_EXT_ALIASES = {
     "ec3": "EAC3",
@@ -164,6 +170,48 @@ def _encoders_for(ffmpeg_exe: str) -> frozenset[str]:
         return frozenset(out)
     except Exception:
         return frozenset()
+
+
+@lru_cache(maxsize=4)
+def _has_soxr(ffmpeg_exe: str) -> bool:
+    try:
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-buildconf"],
+            capture_output=True, text=True, timeout=8,
+            encoding="utf-8", errors="replace", **_popen_kwargs(),
+        )
+        return "libsoxr" in (res.stdout or "") + (res.stderr or "")
+    except Exception:
+        return False
+
+
+def _quality_opts(ffmpeg_exe: str) -> list[str]:
+    """High-quality resampling (SoX, if built in) and TPDF dither for any bit-depth reduction.
+
+    These only take effect when the sample rate or sample format actually changes.
+    """
+    opts = ["-dither_method", "triangular_hp"]
+    if _has_soxr(ffmpeg_exe):
+        opts = ["-resampler", "soxr", "-precision", "28"] + opts
+    return opts
+
+
+def _is_lossless(codec: str) -> bool:
+    return codec.startswith("pcm_") or codec in _LOSSLESS_CODECS
+
+
+def _can_copy(src: "AudioStreamSpec", codec: str, sr: int | None, ch: int | None,
+              max_bit_rate: int | None = None) -> bool:
+    """True when the source stream can be copied bit-for-bit instead of re-encoded."""
+    if src.codec_name != codec:
+        return False
+    if sr and src.sample_rate and src.sample_rate != sr:
+        return False
+    if ch and src.channels and src.channels != ch:
+        return False
+    if max_bit_rate and src.bit_rate and not _is_lossless(codec) and src.bit_rate > max_bit_rate * 1.1:
+        return False
+    return True
 
 
 def _infer_bit_depth(sample_fmt: str, bits_raw: int | None) -> int | None:
@@ -443,10 +491,11 @@ def plan_reference(probe: ProbeResult, stream_idx: int = 0) -> ReferencePlan:
     if c == "aac":
         out_ext = ".aac" if ref_ext == ".aac" else ".m4a"
         br = _clamp_bitrate(s.bit_rate, 32_000, 512_000, 256_000)
-        args = ["-c:a", "aac", "-b:a", str(br)]
+        enc = "libfdk_aac" if "libfdk_aac" in encoders else "aac"
+        args = ["-c:a", enc, "-b:a", str(br)]
         if out_ext == ".m4a":
             args += ["-movflags", "+faststart"]
-        if s.profile and "he" in s.profile.lower():
+        if enc == "aac" and s.profile and "he" in s.profile.lower():
             notes.append("FFmpeg native AAC encodes as AAC-LC at the same rate & bitrate")
         return ReferencePlan(s, out_ext, "AAC", args, sr, ch, br, note="; ".join(notes))
 
@@ -478,7 +527,7 @@ def plan_reference(probe: ProbeResult, stream_idx: int = 0) -> ReferencePlan:
         br = _clamp_bitrate(s.bit_rate, 32_000, 320_000, 320_000)
         if eff_ch != ch:
             notes.append(f"Channels downmixed {ch}→2 for MP3")
-        return ReferencePlan(s, ".mp3", "MP3", ["-c:a", "libmp3lame", "-b:a", str(br)], eff_sr, eff_ch, br, note="; ".join(notes))
+        return ReferencePlan(s, ".mp3", "MP3", ["-c:a", "libmp3lame", "-b:a", str(br), "-compression_level", "0"], eff_sr, eff_ch, br, note="; ".join(notes))
 
     if c == "opus" and "libopus" in encoders:
         eff_sr = _nearest_rate(sr, (8000, 12000, 16000, 24000, 48000), 48000)
@@ -496,6 +545,8 @@ def plan_reference(probe: ProbeResult, stream_idx: int = 0) -> ReferencePlan:
     args = ["-c:a", "flac", "-compression_level", "8"]
     if (s.bit_depth or 16) >= 24:
         args += ["-sample_fmt", "s32"]
+        if s.bit_depth == 24:
+            args += ["-bits_per_raw_sample", "24"]
     return ReferencePlan(s, ".flac", "FLAC", args, sr, ch, None, note="; ".join(notes), fallback_used=True)
 
 
@@ -549,8 +600,41 @@ def _run_ffmpeg(cmd: list[str], out: Path, duration: float | None,
                 pass
 
 
+def _pcm_codec(s: AudioStreamSpec, big_endian: bool) -> str:
+    """PCM encoder that keeps the source's exact sample format (incl. float)."""
+    end = "be" if big_endian else "le"
+    c = s.codec_name
+    if c.startswith("pcm_") and c.endswith(end) and c not in ("pcm_s8", "pcm_u8"):
+        return c
+    if c.startswith("pcm_f"):
+        return f"pcm_f64{end}" if "64" in c else f"pcm_f32{end}"
+    depth = s.bit_depth or 16
+    if s.codec_name in _LOSSLESS_CODECS or s.codec_name.startswith("pcm_"):
+        return {24: f"pcm_s24{end}", 32: f"pcm_s32{end}"}.get(depth, f"pcm_s16{end}")
+    # decoded lossy audio: 24-bit keeps everything the decoder produced
+    return f"pcm_s24{end}"
+
+
+def _int_depth_args(s: AudioStreamSpec, codec: str) -> list[str]:
+    """Sample-format args for FLAC/ALAC that keep the source's real bit depth."""
+    planar = "p" if codec == "alac" else ""
+    lossless_src = _is_lossless(s.codec_name) and not s.codec_name.startswith("pcm_f")
+    depth = (s.bit_depth or 16) if lossless_src else 24
+    if depth <= 16:
+        return ["-sample_fmt", f"s16{planar}"]
+    args = ["-sample_fmt", f"s32{planar}"]
+    if depth <= 24:
+        args += ["-bits_per_raw_sample", "24"]
+    return args
+
+
 def convert_audio(src: str | Path, target: str, progress_cb: ProgressCB | None = None) -> list[Path]:
-    """Convert an audio file to one of AUDIO_TARGETS."""
+    """Convert an audio file to one of AUDIO_TARGETS.
+
+    Lossless targets keep the source's sample rate, channels and bit depth bit-for-bit.
+    When the source already has the target codec and parameters, the stream is copied
+    without re-encoding. Lossy targets use the highest-quality settings of each encoder.
+    """
     src_p = Path(src)
     target = target.upper()
     ff = require_ffmpeg()
@@ -561,18 +645,21 @@ def convert_audio(src: str | Path, target: str, progress_cb: ProgressCB | None =
     s = probe.streams[0]
     sr = s.sample_rate or 48000
     ch = s.channels or 2
+    aac_enc = "libfdk_aac" if "libfdk_aac" in encoders else "aac"
+    aac_args = ["-c:a", "libfdk_aac", "-vbr", "5"] if aac_enc == "libfdk_aac" else ["-c:a", "aac", "-b:a", "320k"]
+    opus_br = f"{min(510, max(256, 128 * ch))}k"
 
     specs: dict[str, tuple[str, list[str], int | None, int | None]] = {
-        "WAV": (".wav", ["-c:a", {24: "pcm_s24le", 32: "pcm_s32le"}.get(s.bit_depth or 16, "pcm_s16le")], None, None),
-        "FLAC": (".flac", ["-c:a", "flac", "-compression_level", "8"] + (["-sample_fmt", "s32"] if (s.bit_depth or 16) >= 24 else ["-sample_fmt", "s16"]), None, None),
-        "AAC": (".m4a", ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"], None, None),
-        "EAC3": (".eac3", ["-c:a", "eac3", "-b:a", "640k" if ch > 2 else "448k"], _nearest_rate(sr, (32000, 44100, 48000), 48000), min(ch, 6)),
-        "MP3": (".mp3", ["-c:a", "libmp3lame", "-b:a", "320k"], _nearest_rate(sr, (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000), 44100), min(ch, 2)),
-        "OPUS": (".opus", ["-c:a", "libopus", "-b:a", "192k"], _nearest_rate(sr, (8000, 12000, 16000, 24000, 48000), 48000), None),
-        "OGG": (".ogg", ["-c:a", "libvorbis", "-q:a", "6"], None, None),
-        "AC3": (".ac3", ["-c:a", "ac3", "-b:a", "640k" if ch > 2 else "448k"], _nearest_rate(sr, (32000, 44100, 48000), 48000), min(ch, 6)),
-        "ALAC": (".m4a", ["-c:a", "alac", "-movflags", "+faststart"], None, None),
-        "AIFF": (".aiff", ["-c:a", "pcm_s24be" if (s.bit_depth or 16) >= 24 else "pcm_s16be"], None, None),
+        "WAV": (".wav", ["-c:a", _pcm_codec(s, False)], None, None),
+        "FLAC": (".flac", ["-c:a", "flac", "-compression_level", "8"] + _int_depth_args(s, "flac"), None, None),
+        "AAC": (".m4a", aac_args + ["-movflags", "+faststart"], None, None),
+        "EAC3": (".eac3", ["-c:a", "eac3", "-b:a", "1024k" if ch > 2 else "640k"], _nearest_rate(sr, (32000, 44100, 48000), 48000), min(ch, 6)),
+        "MP3": (".mp3", ["-c:a", "libmp3lame", "-b:a", "320k", "-compression_level", "0"], _nearest_rate(sr, (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000), 44100), min(ch, 2)),
+        "OPUS": (".opus", ["-c:a", "libopus", "-b:a", opus_br, "-vbr", "on", "-compression_level", "10"], _nearest_rate(sr, (8000, 12000, 16000, 24000, 48000), 48000), None),
+        "OGG": (".ogg", ["-c:a", "libvorbis", "-q:a", "10"], None, None),
+        "AC3": (".ac3", ["-c:a", "ac3", "-b:a", "640k"], _nearest_rate(sr, (32000, 44100, 48000), 48000), min(ch, 6)),
+        "ALAC": (".m4a", ["-c:a", "alac"] + _int_depth_args(s, "alac") + ["-movflags", "+faststart"], None, None),
+        "AIFF": (".aiff", ["-c:a", _pcm_codec(s, True)], None, None),
     }
     if target not in specs:
         raise UserError(f"Unsupported audio target: {target}")
@@ -584,11 +671,16 @@ def convert_audio(src: str | Path, target: str, progress_cb: ProgressCB | None =
 
     out = sibling(src_p, ext=ext)
     cmd = [ff, "-hide_banner", "-y", "-i", str(src_p), "-vn", "-sn", "-dn", "-map", "0:a:0", "-map_metadata", "0"]
-    cmd += args
-    if eff_sr:
-        cmd += ["-ar", str(eff_sr)]
-    if eff_ch:
-        cmd += ["-ac", str(eff_ch)]
+    if _can_copy(s, _ENCODER_CODEC.get(codec, codec), eff_sr, eff_ch):
+        cmd += ["-c:a", "copy"]
+        if ext == ".m4a":
+            cmd += ["-movflags", "+faststart"]
+    else:
+        cmd += args + _quality_opts(ff)
+        if eff_sr:
+            cmd += ["-ar", str(eff_sr)]
+        if eff_ch:
+            cmd += ["-ac", str(eff_ch)]
     return [_run_ffmpeg(cmd, out, probe.duration or s.duration, progress_cb)]
 
 
@@ -620,9 +712,12 @@ def convert_by_reference(
         cmd = [
             ff, "-hide_banner", "-y", "-i", str(src_p),
             "-vn", "-sn", "-dn", "-map", "0:a:0", "-map_metadata", "0",
-            *plan.codec_args,
-            "-ar", str(plan.sample_rate),
-            "-ac", str(plan.channels),
         ]
+        enc = plan.codec_args[1] if len(plan.codec_args) > 1 else ""
+        if _can_copy(src_probe.streams[0], _ENCODER_CODEC.get(enc, enc), plan.sample_rate, plan.channels, plan.bit_rate):
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += [*plan.codec_args, *_quality_opts(ff),
+                    "-ar", str(plan.sample_rate), "-ac", str(plan.channels)]
         outs.append(_run_ffmpeg(cmd, out, dur, sub_cb))
     return outs
