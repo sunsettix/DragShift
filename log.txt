@@ -1,0 +1,45 @@
+[   0.00] ChangeDisplaySettings -> 0
+[   7.99] PASS explorer JPG → PNG                            8.0s  Photo.png · 2400×1600
+[  14.81] PASS explorer JPG → WEBP                           6.2s  Photo.webp · 2400×1600
+[  22.82] PASS explorer JPG → HEIC                           7.4s  Photo.heic · 2400×1600
+[  28.81] PASS explorer JPG → TIFF                           5.4s  Photo.tiff · 2400×1600
+[  35.88] PASS explorer JPG → AVIF                           6.5s  Photo.avif · 2400×1600
+[  42.19] PASS explorer JPG → BMP                            5.7s  Photo.bmp · 2400×1600
+[  48.22] PASS explorer JPG → PDF                            5.4s  Photo.pdf · 1 page(s)
+[  54.48] PASS explorer JPG → ICO                            5.7s  Photo.ico · 128×86
+[  60.91] PASS explorer JPG → GIF                            5.8s  Photo.gif · 2400×1600
+[  66.89] PASS explorer PNG → JPG                            5.4s  Graphic.jpg · 800×533
+[  74.03] PASS explorer PDF → JPG (3 pages)                  6.5s  3 × .jpg
+[  81.41] PASS explorer PDF → PNG (3 pages)                  6.8s  3 × .png
+[  87.69] PASS explorer PDF → DOCX                           5.7s  Report.docx
+[  93.66] PASS explorer PDF → TXT                            5.4s  Report.txt
+[  99.69] PASS explorer DOCX → PDF                           5.4s  Letter.pdf · 1 page(s)
+[ 105.61] PASS explorer DOCX → TXT                           5.3s  Letter.txt
+[ 111.54] PASS explorer TXT → PDF                            5.3s  Notes.pdf · 1 page(s)
+[ 117.52] PASS explorer TXT → DOCX                           5.4s  Notes.docx
+[ 125.51] PASS explorer 2 images → 1 PDF                     7.4s  2 images → 2-page PDF
+[ 138.12] PASS explorer Compress to 200 KB                  12.0s  354 KB → 184 KB (48% smaller)
+[ 147.24] PASS explorer Resize 50%                           8.5s  2400×1600 → 1200×800
+[ 156.94] PASS explorer Crop 1:1                             9.1s  2400×1600 → 1600×1600
+[ 167.71] PASS explorer Edit: auto + rotate                 10.2s  2400×1600 → 1600×2400
+[ 179.65] PASS explorer Annotate                            11.3s  Photo Annotated.jpg
+[ 189.92] PASS explorer Redact                               9.7s  Photo Redacted.jpg · centre blacked out
+[ 203.75] PASS explorer Add BG 1:1                          13.2s  2400×1600 → 2976×2976
+[ 212.16] PASS explorer Metadata: remove location            7.8s  GPS removed, kept Apple iPhone 15 Pro
+[ 220.63] PASS explorer Metadata: remove all                 7.9s  0 metadata fields left
+[ 227.72] PASS explorer PDF Compress                         6.5s  227 KB → 108 KB
+[ 234.56] PASS explorer PDF Split                            6.2s  3 PDFs
+[ 241.39] PASS explorer PDF Rotate                           6.2s  all pages at 90°
+[ 251.52] PASS explorer PDF Protect                          9.5s  AES-256, password works
+[ 258.46] PASS explorer PDF Extract images                   6.3s  1 image(s) in Report images/
+[ 266.99] PASS explorer PDF Metadata                         7.9s  author/title removed
+[ 276.17] PASS explorer Merge 2 PDFs                         8.6s  5 pages
+[ 282.39] PASS send-to  Send To → PNG                        5.6s  Photo.png · 2400×1600
+[ 289.20] PASS desktop  Desktop: JPG → PNG                   6.8s  D-Photo.png · 2400×1600
+[ 294.97] PASS desktop  Desktop: PDF → TXT                   5.2s  D-Report.txt
+[ 300.77] PASS desktop  Desktop: DOCX → PDF                  5.2s  D-Letter.pdf · 1 page(s)
+[ 312.18] PASS desktop  Desktop: Compress                   10.8s  354 KB → 184 KB (48% smaller)
+[ 321.91] PASS desktop  Desktop: Crop                        9.1s  2400×1600 → 1600×1600
+[ 332.60] PASS desktop  Desktop: Add BG                     10.1s  800×533 → 992×992
+[ 340.63] PASS desktop  Desktop: 2 PDFs merge                7.4s  5 pages
+[ 342.78] DONE 44/44 passed
